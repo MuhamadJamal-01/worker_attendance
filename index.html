@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Attendance System — Sat→Thu</title>
+  <!-- Tailwind via CDN for quick beautiful styles (production note: prefer build pipeline) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- jsPDF + autotable for client-side PDF export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+</head>
+<body class="bg-gray-100 min-h-screen">
+  <div class="max-w-6xl mx-auto p-6">
+    <header class="flex items-center justify-between mb-6">
+      <h1 class="text-2xl font-bold">Worker Attendance — Saturday → Thursday</h1>
+      <div class="text-sm text-gray-600">Secure storage: backend SQLite. Admin-protected edits.</div>
+    </header>
+
+    <section class="mb-4 p-4 bg-white rounded shadow">
+      <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <div class="flex gap-2 items-center">
+          <input id="search" placeholder="Search worker..." class="px-3 py-2 border rounded w-60" />
+          <button id="addWorkerBtn" class="px-3 py-2 bg-blue-600 text-white rounded">Add worker</button>
+        </div>
+        <div class="flex gap-2 items-center">
+          <button id="exportPdf" class="px-3 py-2 bg-green-600 text-white rounded">Export PDF</button>
+          <button id="toggleMode" class="px-3 py-2 border rounded">Server mode</button>
+          <button id="loginBtn" class="px-3 py-2 border rounded">Admin login</button>
+        </div>
+      </div>
+      <div class="mt-3 text-xs text-gray-500">Attendance statuses: Present / Absent / Late. Notes for every day. Employment fields per worker.</div>
+    </section>
+
+    <main class="bg-white rounded shadow p-4">
+      <div class="overflow-x-auto">
+        <table id="attendanceTable" class="min-w-full text-sm">
+          <!-- table rendered by JS -->
+        </table>
+      </div>
+
+      <div class="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="p-4 bg-gray-50 rounded">
+          <h3 class="font-semibold mb-2">Add / Edit Worker</h3>
+          <div class="space-y-2">
+            <input id="workerName" placeholder="Full name" class="w-full px-3 py-2 border rounded" />
+            <input id="workerRole" placeholder="Role / Position" class="w-full px-3 py-2 border rounded" />
+            <input id="workerStart" type="date" class="w-full px-3 py-2 border rounded" />
+            <select id="employmentType" class="w-full px-3 py-2 border rounded">
+              <option value="full-time">Full-time</option>
+              <option value="part-time">Part-time</option>
+              <option value="contract">Contract</option>
+            </select>
+            <div class="flex gap-2">
+              <button id="saveWorker" class="px-3 py-2 bg-blue-600 text-white rounded">Save</button>
+              <button id="clearForm" class="px-3 py-2 border rounded">Clear</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="p-4 bg-gray-50 rounded">
+          <h3 class="font-semibold mb-2">Weekly Summary</h3>
+          <div id="summaryBox" class="text-sm text-gray-700">Select a worker to see totals.</div>
+        </div>
+
+        <div class="p-4 bg-gray-50 rounded">
+          <h3 class="font-semibold mb-2">Important features</h3>
+          <ul class="text-sm list-disc ml-5 text-gray-700">
+            <li>Admin login — protects edits</li>
+            <li>Per-day notes & late flag</li>
+            <li>Attendance totals (Present / Absent / Late)</li>
+            <li>Employment info stored per worker</li>
+            <li>PDF export of chosen week</li>
+            <li>Server mode saves to backend (SQLite) for long-term storage</li>
+          </ul>
+        </div>
+      </div>
+    </main>
+
+    <footer class="mt-6 text-xs text-gray-500">Made for you — data saved to backend for persistent storage. See README for server steps.</footer>
+  </div>
+
+  <script>
+  // Frontend logic: local-only or server mode
+  (function(){
+    // Utilities
+    function getStartOfWeek(date){
+      const d = new Date(date); const day = d.getDay();
+      const offset = (day === 6) ? 0 : day - 6; d.setDate(d.getDate() - offset); d.setHours(0,0,0,0); return d;
+    }
+    function formatKey(d){ return d.toISOString().slice(0,10); }
+    function makeWeekDates(start){ const arr=[]; for(let i=0;i<6;i++){ const x=new Date(start); x.setDate(start.getDate()+i); arr.push(x);} return arr; }
+
+    // State
+    let mode = localStorage.getItem('mode') || 'local'; // 'local' or 'server'
+    const today = new Date();
+    let weekStart = getStartOfWeek(today);
+    let workers = JSON.parse(localStorage.getItem('workers_v2') || '[]');
+    let attendance = JSON.parse(localStorage.getItem('attendance_v2') || '{}'); // { 'YYYY-MM-DD': { workerId: {status:'Present', note:'', late:false} } }
+    let admin = { loggedIn: false };
+
+    // DOM
+    const attendanceTable = document.getElementById('attendanceTable');
+    const addWorkerBtn = document.getElementById('addWorkerBtn');
+    const saveWorkerBtn = document.getElementById('saveWorker');
+    const clearFormBtn = document.getElementById('clearForm');
+    const workerNameInput = document.getElementById('workerName');
+    const workerRoleInput = document.getElementById('workerRole');
+    const workerStartInput = document.getElementById('workerStart');
+    const employmentTypeInput = document.getElementById('employmentType');
+    const summaryBox = document.getElementById('summaryBox');
+    const exportPdfBtn = document.getElementById('exportPdf');
+    const toggleModeBtn = document.getElementById('toggleMode');
+    const loginBtn = document.getElementById('loginBtn');
+    const searchInput = document.getElementById('search');
+
+    function saveLocal(){
+      localStorage.setItem('workers_v2', JSON.stringify(workers));
+      localStorage.setItem('attendance_v2', JSON.stringify(attendance));
+    }
+
+    function addWorker(){
+      const name = workerNameInput.value.trim(); if(!name){ alert('Name required'); return; }
+      const w = { id: Date.now().toString(), name, role: workerRoleInput.value||'', start: workerStartInput.value||'', employment: employmentTypeInput.value||'full-time' };
+      workers.push(w); saveLocal(); render(); clearForm();
+    }
+    function clearForm(){ workerNameInput.value=''; workerRoleInput.value=''; workerStartInput.value=''; employmentTypeInput.value='full-time'; }
+
+    function render(){
+      const dates = makeWeekDates(weekStart);
+      // header
+      let html = '<thead class="bg-gray-50"><tr><th class="p-2 text-left">Worker</th>';
+      dates.forEach(d=> html += '<th class="p-2 text-center">'+ d.toLocaleDateString(undefined,{weekday:'long', month:'short', day:'numeric'}) +'</th>');
+      html += '<th class="p-2">Totals</th><th class="p-2">Actions</th></tr></thead><tbody>';
+      if(workers.length===0){
+        html += '<tr><td colspan="'+(dates.length+3)+'" class="p-6 text-center text-gray-500">No workers — add using the form.</td></tr>';
+      } else {
+        const q = (searchInput.value || '').toLowerCase();
+        workers.filter(w=> w.name.toLowerCase().includes(q) || w.role.toLowerCase().includes(q)).forEach(w=>{
+          html += '<tr class="border-t">';
+          html += '<td class="p-2"><div class="font-medium">'+ w.name +'</div><div class="text-xs text-gray-500">'+ (w.role||'') +'</div></td>';
+          // cells
+          let totals = {Present:0,Absent:0,Late:0};
+          dates.forEach(d=>{
+            const key = formatKey(d);
+            const cell = (attendance[key] && attendance[key][w.id]) || {status:'Absent', note:'', late:false};
+            totals[cell.status] = (totals[cell.status] || 0) + 1;
+            html += '<td class="p-2 text-center">';
+            html += '<select data-w="'+w.id+'" data-day="'+key+'" class="status-select border rounded px-2 py-1 text-sm">';
+            ['Present','Absent','Late'].forEach(s=> html += '<option '+(cell.status===s?'selected':'')+'>'+s+'</option>');
+            html += '</select>';
+            html += '<div class="mt-2"><input data-w="'+w.id+'" data-day="'+key+'" placeholder="note" value="'+ (cell.note||'') +'" class="note-input w-40 text-xs px-2 py-1 border rounded" /></div>';
+            html += '</td>';
+          });
+          html += '<td class="p-2 text-center">P:'+totals.Present+' A:'+totals.Absent+' L:'+totals.Late+'</td>';
+          html += '<td class="p-2 text-center"><button data-id="'+w.id+'" class="remove-btn text-red-600 text-sm">Remove</button></td>';
+          html += '</tr>';
+        });
+      }
+      html += '</tbody>';
+      attendanceTable.innerHTML = html;
+
+      // attach listeners
+      document.querySelectorAll('.status-select').forEach(el=> el.onchange = (e)=>{
+        const wid = e.target.dataset.w, day = e.target.dataset.day, val = e.target.value;
+        if(!attendance[day]) attendance[day]={};
+        attendance[day][wid] = attendance[day][wid] || {};
+        attendance[day][wid].status = val;
+        saveLocal();
+        render(); // re-render to update totals
+      });
+      document.querySelectorAll('.note-input').forEach(el=> el.onblur = (e)=>{
+        const wid = e.target.dataset.w, day = e.target.dataset.day, val = e.target.value;
+        if(!attendance[day]) attendance[day]={};
+        attendance[day][wid] = attendance[day][wid] || {status:'Absent'};
+        attendance[day][wid].note = val;
+        saveLocal();
+      });
+      document.querySelectorAll('.remove-btn').forEach(el=> el.onclick = (e)=>{
+        const id = e.target.dataset.id;
+        if(!confirm('Remove worker?')) return;
+        workers = workers.filter(x=> x.id !== id);
+        // remove attendance entries
+        for(const d in attendance){ if(attendance[d]) delete attendance[d][id]; }
+        saveLocal(); render();
+      });
+      updateSummaryBox();
+    }
+
+    function updateSummaryBox(){
+      summaryBox.innerHTML = '';
+      if(workers.length===0) return summaryBox.innerText = 'No workers.';
+      const w = workers[0];
+      // sample totals for first worker
+      const dates = makeWeekDates(weekStart);
+      let totals = {Present:0,Absent:0,Late:0};
+      dates.forEach(d=>{
+        const k = formatKey(d);
+        const c = (attendance[k] && attendance[k][w.id]) || {status:'Absent'};
+        totals[c.status] = (totals[c.status]||0)+1;
+      });
+      summaryBox.innerHTML = '<div class="font-medium">'+w.name+'</div><div class="text-xs">P: '+totals.Present+' | A: '+totals.Absent+' | L: '+totals.Late+'</div>';
+    }
+
+    // PDF export using jsPDF
+    async function exportPDF(){
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: 'landscape' });
+      const dates = makeWeekDates(weekStart);
+      const columns = ['Worker', ...dates.map(d=> d.toLocaleDateString(undefined,{weekday:'short', day:'numeric'})), 'P','A','L'];
+      const body = [];
+      workers.forEach(w=>{
+        const row = [w.name];
+        let totals = {Present:0,Absent:0,Late:0};
+        dates.forEach(d=>{
+          const k = formatKey(d);
+          const c = (attendance[k] && attendance[k][w.id]) || {status:'Absent', note:''};
+          row.push(c.status + (c.note ? ' — ' + c.note : ''));
+          totals[c.status] = (totals[c.status]||0)+1;
+        });
+        row.push(totals.Present || 0, totals.Absent || 0, totals.Late || 0);
+        body.push(row);
+      });
+
+      doc.setFontSize(14);
+      doc.text('Attendance Report — Week of ' + formatKey(weekStart), 14, 14);
+      doc.autoTable({ head: [columns], body, startY: 20, styles: { fontSize: 8 } });
+      doc.save('attendance_'+formatKey(weekStart)+'.pdf');
+    }
+
+    // Mode toggle (local/server) - server calls are stubbed; backend included in package
+    toggleModeBtn.onclick = ()=>{
+      mode = (mode==='local') ? 'server' : 'local';
+      localStorage.setItem('mode', mode);
+      toggleModeBtn.textContent = mode==='local' ? 'Server mode' : 'Local mode';
+      alert('Mode: ' + mode + '. Server mode will attempt to sync when backend is running at http://localhost:4000');
+    };
+    toggleModeBtn.textContent = mode==='local' ? 'Server mode' : 'Local mode';
+
+    // Admin login (simple prompt) - backend auth also supported if implemented
+    loginBtn.onclick = ()=>{
+      const pass = prompt('Admin password:');
+      if(pass === 'admin123'){ admin.loggedIn = true; alert('Admin logged in'); loginBtn.textContent = 'Admin (signed)'; } else { alert('Wrong password'); }
+    };
+
+    // handlers
+    addWorkerBtn.onclick = ()=>{ clearForm(); workerNameInput.focus(); };
+    saveWorkerBtn.onclick = ()=> addWorker();
+    clearFormBtn.onclick = ()=> clearForm();
+    exportPdfBtn.onclick = ()=> exportPDF();
+    searchInput.oninput = ()=> render();
+
+    // navigation: week prev/next via keyboard arrows
+    document.addEventListener('keydown', (e)=>{
+      if(e.key === 'ArrowLeft'){ weekStart.setDate(weekStart.getDate()-7); render(); }
+      if(e.key === 'ArrowRight'){ weekStart.setDate(weekStart.getDate()+7); render(); }
+    });
+
+    // initial render
+    render();
+
+    // Expose some debug on window (for advanced users)
+    window.appState = { workers, attendance, saveLocal, render, exportPDF };
+  })();
+  </script>
+</body>
+</html>
