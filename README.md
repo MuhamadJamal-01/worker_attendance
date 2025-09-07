@@ -1,4 +1,4 @@
-Attendance System v2
+Attendance System 
 ====================
 
 What's new (per your request):
@@ -35,9 +35,3 @@ Security notes:
 - Admin password stored in DB for demo purposes; change the password in DB or extend with hashed passwords for production.
 - For production, serve over HTTPS and use proper password hashing and auth tokens.
 
-Files included:
-- frontend/index.html  (single-file UI using Tailwind + jsPDF)
-- backend/             (Node + Express backend with SQLite)
-- README.md
-
-Generated on: 2025-09-07T20:14:36.902577 UTC
